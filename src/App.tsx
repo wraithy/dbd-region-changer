@@ -19,6 +19,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [busyRegion, setBusyRegion] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [pings, setPings] = useState<Record<string, PingState>>({});
   const [sortKey, setSortKey] = useState<SortKey>("pretty_name");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
@@ -30,6 +31,12 @@ export default function App() {
     const t = setTimeout(() => setError(null), 5000);
     return () => clearTimeout(t);
   }, [error]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
   async function refresh() {
     setLoading(true);
@@ -70,6 +77,7 @@ export default function App() {
     try {
       const a = await api.applyRegion(code);
       setApplied(a);
+      setNotice("Region changed. Restart Dead by Daylight for it to take effect.");
     } catch (err) {
       setError(formatErr(err));
     } finally {
@@ -115,6 +123,11 @@ export default function App() {
       {error && (
         <div className="bg-destructive/20 px-6 py-2 text-xs text-destructive-foreground">
           {error}
+        </div>
+      )}
+      {notice && (
+        <div className="bg-emerald-950/40 px-6 py-2 text-xs text-emerald-300">
+          {notice}
         </div>
       )}
       <header className="relative px-6 pt-5 pb-4">
