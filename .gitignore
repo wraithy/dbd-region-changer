@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Vite cache
+.vite/
+
+# Logs
+*.log
+dev.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local agent / AI tooling
+CLAUDE.md
+.claude/
+
+# Legacy Python tool (kept locally for reference, not in repo)
+legacy/
