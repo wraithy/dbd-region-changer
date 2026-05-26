@@ -1,3 +1,4 @@
+use crate::aws_ranges;
 use crate::dns;
 use crate::hosts::{self, Entry};
 use crate::ping;
@@ -21,6 +22,8 @@ pub enum CmdError {
     Dns(String),
     #[error("hosts: {0}")]
     Hosts(String),
+    #[error("ranges: {0}")]
+    Ranges(String),
     #[error("unknown region: {0}")]
     UnknownRegion(String),
 }
@@ -34,6 +37,9 @@ impl From<dns::DnsError> for CmdError {
 impl From<hosts::HostsError> for CmdError {
     fn from(e: hosts::HostsError) -> Self { Self::Hosts(e.to_string()) }
 }
+impl From<aws_ranges::RangesError> for CmdError {
+    fn from(e: aws_ranges::RangesError) -> Self { Self::Ranges(e.to_string()) }
+}
 
 #[tauri::command]
 pub async fn list_regions() -> Result<Vec<Region>, CmdError> {
@@ -44,16 +50,22 @@ pub async fn list_regions() -> Result<Vec<Region>, CmdError> {
 pub async fn current_region() -> Result<AppliedState, CmdError> {
     let path = hosts::system_hosts_path();
     let entries = hosts::read_tagged(&path)?;
-    let applied_code = hosts::read_applied_region(&path)?;
 
-    let Some(code) = applied_code else {
-        return Ok(AppliedState { region_code: None, pretty_name: None, entry_count: entries.len() });
+    let Some(applied_ip) = entries.first().map(|e| e.ip) else {
+        return Ok(AppliedState { region_code: None, pretty_name: None, entry_count: 0 });
+    };
+
+    let prefixes = aws_ranges::fetch_prefixes().await?;
+    let Some(code) = aws_ranges::region_for_ip(&prefixes, applied_ip) else {
+        return Ok(AppliedState {
+            region_code: None,
+            pretty_name: None,
+            entry_count: entries.len(),
+        });
     };
 
     let all = regions::fetch_regions().await?;
-    let pretty = all.iter()
-        .find(|r| r.region_code == code)
-        .map(|r| r.pretty_name.clone());
+    let pretty = all.iter().find(|r| r.region_code == code).map(|r| r.pretty_name.clone());
 
     Ok(AppliedState {
         region_code: Some(code),
@@ -79,7 +91,7 @@ pub async fn apply_region(region_code: String) -> Result<AppliedState, CmdError>
     }
 
     let path = hosts::system_hosts_path();
-    hosts::replace_tagged_with_region(&path, &target.region_code, &entries)?;
+    hosts::replace_tagged(&path, &entries)?;
 
     Ok(AppliedState {
         region_code: Some(target.region_code),
@@ -99,6 +111,103 @@ pub async fn revert() -> Result<AppliedState, CmdError> {
 pub async fn ping_region(endpoint: String) -> Result<Option<u32>, CmdError> {
     let ip = dns::resolve_a(&endpoint).await?;
     Ok(ping::tcp_ping(IpAddr::V4(ip)).await)
+}
+
+#[tauri::command]
+pub fn open_url(url: String) -> Result<String, CmdError> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err(CmdError::Hosts(format!("refusing non-http(s) url: {url}")));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let exe = find_default_browser_exe()
+            .ok_or_else(|| CmdError::Hosts("could not locate default browser executable".into()))?;
+
+        let task_name = format!("DBDRegionChanger_OpenUrl_{}", std::process::id());
+
+        let tr = format!("\"{}\" \"{}\"", exe, url);
+        let create = std::process::Command::new("schtasks.exe")
+            .args([
+                "/create", "/tn", &task_name,
+                "/tr", &tr,
+                "/sc", "once", "/st", "00:00",
+                "/it", "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| CmdError::Hosts(format!("schtasks create spawn: {e}")))?;
+        if !create.status.success() {
+            return Err(CmdError::Hosts(format!(
+                "schtasks create failed: {} {}",
+                String::from_utf8_lossy(&create.stdout),
+                String::from_utf8_lossy(&create.stderr),
+            )));
+        }
+
+        let run = std::process::Command::new("schtasks.exe")
+            .args(["/run", "/tn", &task_name])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| CmdError::Hosts(format!("schtasks run spawn: {e}")))?;
+
+        let _ = std::process::Command::new("schtasks.exe")
+            .args(["/delete", "/tn", &task_name, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        if !run.status.success() {
+            return Err(CmdError::Hosts(format!(
+                "schtasks run failed: {} {}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr),
+            )));
+        }
+        return Ok(format!("launched via schtasks: {exe}"));
+    }
+    #[allow(unreachable_code)]
+    Ok("non-windows: noop".to_string())
+}
+
+#[cfg(windows)]
+fn find_default_browser_exe() -> Option<String> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+
+    let prog_id: String = hkcu
+        .open_subkey(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice")
+        .and_then(|k| k.get_value("ProgId"))
+        .or_else(|_| {
+            hkcu.open_subkey(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice")
+                .and_then(|k| k.get_value("ProgId"))
+        })
+        .ok()?;
+
+    let subpath = format!(r"Software\Classes\{}\shell\open\command", prog_id);
+    let cmd: String = hkcu
+        .open_subkey(&subpath)
+        .and_then(|k| k.get_value(""))
+        .or_else(|_| hklm.open_subkey(&subpath).and_then(|k| k.get_value("")))
+        .ok()?;
+
+    let exe = extract_exe_from_command(&cmd)?;
+    if std::path::Path::new(&exe).exists() { Some(exe) } else { None }
+}
+
+#[cfg(windows)]
+fn extract_exe_from_command(cmd: &str) -> Option<String> {
+    let cmd = cmd.trim();
+    if cmd.starts_with('"') {
+        let end = cmd[1..].find('"')? + 1;
+        Some(cmd[1..end].to_string())
+    } else {
+        Some(cmd.split_whitespace().next()?.to_string())
+    }
 }
 
 #[tauri::command]

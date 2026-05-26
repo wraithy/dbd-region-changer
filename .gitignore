@@ -25,3 +25,10 @@ CLAUDE.md
 
 # Legacy Python tool (kept locally for reference, not in repo)
 legacy/
+
+# Auto-generated icon assets (keep icon.svg + icon.png source, icon.ico + icon.icns for bundler)
+src-tauri/icons/*.png
+src-tauri/icons/android/
+src-tauri/icons/ios/
+src-tauri/icons/Square*.png
+src-tauri/icons/StoreLogo.png

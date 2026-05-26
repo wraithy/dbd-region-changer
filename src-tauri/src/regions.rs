@@ -1,7 +1,22 @@
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 const GAMELIFT_DOCS_URL: &str = "https://docs.aws.amazon.com/general/latest/gr/gamelift.html";
+const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+const CACHE_TTL: Duration = Duration::from_secs(300);
+
+struct Cache {
+    regions: Vec<Region>,
+    fetched_at: Instant,
+}
+
+fn cache() -> &'static Mutex<Option<Cache>> {
+    static CACHE: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Region {
@@ -28,11 +43,21 @@ pub enum RegionError {
 }
 
 pub async fn fetch_regions() -> Result<Vec<Region>, RegionError> {
+    let mut guard = cache().lock().await;
+    if let Some(c) = guard.as_ref() {
+        if c.fetched_at.elapsed() < CACHE_TTL {
+            return Ok(c.regions.clone());
+        }
+    }
+
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+        .timeout(FETCH_TIMEOUT)
         .build()?;
     let html = client.get(GAMELIFT_DOCS_URL).send().await?.error_for_status()?.text().await?;
-    parse_regions(&html)
+    let regions = parse_regions(&html)?;
+    *guard = Some(Cache { regions: regions.clone(), fetched_at: Instant::now() });
+    Ok(regions)
 }
 
 pub fn parse_regions(html: &str) -> Result<Vec<Region>, RegionError> {

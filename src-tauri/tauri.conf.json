@@ -21,7 +21,9 @@
         "maxWidth": 820,
         "maxHeight": 740,
         "resizable": false,
-        "maximizable": false
+        "maximizable": false,
+        "backgroundColor": "#0a0a0a",
+        "visible": false
       }
     ],
     "security": {

@@ -5,6 +5,10 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "shell:allow-open"
+    "core:window:allow-show",
+    {
+      "identifier": "shell:allow-open",
+      "allow": [{ "url": "https://*" }]
+    }
   ]
 }

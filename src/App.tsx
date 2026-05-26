@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, RefreshCw, Undo2, Activity, ShieldAlert, CheckCircle2, Heart, Coffee } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, RefreshCw, Undo2, Activity, ShieldAlert, CheckCircle2, Heart, Coffee, Info } from "lucide-react";
 import { api } from "./api";
 import type { AppliedState, Region } from "./types";
 import { Button } from "@/components/ui/button";
@@ -42,15 +42,13 @@ export default function App() {
     setLoading(true);
     setError(null);
     setPings({});
+
+    api.isElevated().then(setElevated).catch(() => {});
+    api.currentRegion().then(setApplied).catch(() => {});
+
     try {
-      const [r, a, e] = await Promise.all([
-        api.listRegions(),
-        api.currentRegion(),
-        api.isElevated(),
-      ]);
+      const r = await api.listRegions();
       setRegions(r);
-      setApplied(a);
-      setElevated(e);
       void pingAll(r);
     } catch (err) {
       setError(formatErr(err));
@@ -148,10 +146,16 @@ export default function App() {
               </div>
             )}
             {applied?.region_code ? (
-              <div className="flex items-center gap-1.5 border border-emerald-700/60 bg-emerald-950/40 px-2 py-1 text-[11px] uppercase tracking-wider text-emerald-400">
-                <CheckCircle2 className="h-3 w-3" />
-                {applied.region_code}
-              </div>
+              <>
+                <div className="flex items-center gap-1.5 border border-emerald-700/60 bg-emerald-950/40 px-2 py-1 text-[11px] uppercase tracking-wider text-emerald-400">
+                  <CheckCircle2 className="h-3 w-3" />
+                  {applied.region_code}
+                </div>
+                <div className="flex items-center gap-1 text-[10px] text-muted-foreground" title="This redirects all AWS GameLift hostnames. Other GameLift-backed games will also route to this region until you click Revert.">
+                  <Info className="h-2.5 w-2.5" />
+                  Affects all GameLift games
+                </div>
+              </>
             ) : (
               <div className="border border-border bg-muted px-2 py-1 text-[11px] uppercase tracking-wider text-muted-foreground">
                 No region set
@@ -182,7 +186,7 @@ export default function App() {
 
       <div className="flex-1 min-h-0">
         <ScrollArea className="h-full">
-          {loading ? (
+          {loading && regions.length === 0 ? (
             <div className="p-6 text-sm text-muted-foreground">Loading regions...</div>
           ) : (
             <Table className="border-separate border-spacing-0 table-fixed">
@@ -243,23 +247,26 @@ export default function App() {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <span className="font-mono">v{APP_VERSION}</span>
-            <a
-              href="https://ko-fi.com/wth"
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => openLink("https://ko-fi.com/wth", setError, setNotice)}
               className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
             >
               <Coffee className="h-3 w-3" />
               Ko-fi
-            </a>
+            </button>
           </div>
           <span>
             Made with{" "}
             <Heart className="inline h-3 w-3 -translate-y-px text-blood" />
             {" "}by{" "}
-            <a href="https://wth.gg?utm_source=dbd-region-changer&utm_medium=app&utm_campaign=footer" target="_blank" rel="noreferrer" className="font-semibold text-foreground hover:text-blood">
+            <button
+              type="button"
+              onClick={() => openLink("https://wth.gg?utm_source=dbd-region-changer&utm_medium=app&utm_campaign=footer", setError, setNotice)}
+              className="font-semibold text-foreground hover:text-blood"
+            >
               Wraith
-            </a>
+            </button>
           </span>
         </div>
       </footer>
@@ -296,6 +303,19 @@ function Ping({ state }: { state: PingState | undefined }) {
   const ms = state.ms;
   const cls = ms < 80 ? "text-emerald-400" : ms < 180 ? "text-amber-400" : "text-red-500";
   return <span className={cn("font-mono text-sm", cls)}>{ms} <span className="text-[10px] opacity-60">ms</span></span>;
+}
+
+async function openLink(url: string, setError: (s: string | null) => void, setNotice: (s: string | null) => void) {
+  try {
+    await api.openUrl(url);
+  } catch (e) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice(`Could not open browser. URL copied to clipboard.`);
+    } catch {
+      setError(`Could not open or copy URL: ${formatErr(e)}`);
+    }
+  }
 }
 
 function formatErr(e: unknown): string {

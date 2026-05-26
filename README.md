@@ -13,9 +13,15 @@ Dead by Daylight uses AWS GameLift servers. This tool redirects the GameLift hos
 - Ping is a TCP connect to `<endpoint>:443` (no ICMP, no admin needed for the probe)
 - Applying a region writes entries tagged `# DBD Region Changer by Wraith (wth.gg)` so untagged user entries are never touched
 
+### Heads up: affects all GameLift games
+
+Because the hosts file is system-wide and we override the GameLift hostnames themselves (not DBD's process), **any other AWS GameLift-backed game on your machine will also route to the chosen region while a region is applied**. Click **Revert** to remove the redirect and restore normal routing for all games.
+
+Per-process scoping would require Windows Firewall rules tied to the DBD executable. That's a bigger rewrite and the cross-game caveat applies differently (other games would fail to connect instead of being silently redirected), so for now we match the legacy tool's behaviour and document it.
+
 ## Usage
 
-1. Download `DBD Region Changer.exe` from the [latest release](https://github.com/wth-gg/dbd-region-changer/releases/latest)
+1. Download `DBD Region Changer.exe` from the [latest release](https://github.com/wraithy/dbd-region-changer/releases/latest)
 2. Run it (a UAC prompt will appear, admin is required to edit the hosts file)
 3. Pick a region and click **Use**
 4. Restart Dead by Daylight
@@ -58,4 +64,4 @@ npm run tauri dev
 
 ## License
 
-GPL-3.0 (matching the legacy tool's license).
+GPL-3.0

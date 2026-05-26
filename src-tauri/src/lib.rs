@@ -2,6 +2,7 @@ pub mod regions;
 pub mod dns;
 pub mod hosts;
 pub mod ping;
+pub mod aws_ranges;
 pub mod commands;
 
 pub fn run() {
@@ -14,6 +15,7 @@ pub fn run() {
             commands::revert,
             commands::is_elevated,
             commands::ping_region,
+            commands::open_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
