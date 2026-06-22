@@ -74,6 +74,17 @@ pub async fn fetch_prefixes() -> Result<Vec<Prefix>, RangesError> {
     Ok(prefixes)
 }
 
+pub fn all_region_codes(prefixes: &[Prefix]) -> Vec<String> {
+    let mut codes: Vec<String> = prefixes
+        .iter()
+        .map(|p| p.region.clone())
+        .filter(|r| r != "GLOBAL")
+        .collect();
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
 pub fn region_for_ip(prefixes: &[Prefix], ip: Ipv4Addr) -> Option<String> {
     let mut best_match: Option<&Prefix> = None;
     let mut best_mask: u32 = 0;
@@ -111,6 +122,18 @@ mod tests {
         let (network, mask) = parse_cidr("10.0.0.0/8").unwrap();
         assert_eq!(mask, 0xFF000000);
         assert_eq!(network, 0x0A000000);
+    }
+
+    #[test]
+    fn all_region_codes_dedups_and_drops_global() {
+        let mut prefixes = vec![
+            p("3.5.66.0/24", "us-east-1"),
+            p("52.95.0.0/16", "eu-west-1"),
+            p("3.0.0.0/8", "us-east-1"),
+        ];
+        prefixes.push(p("13.32.0.0/15", "GLOBAL"));
+        let codes = all_region_codes(&prefixes);
+        assert_eq!(codes, vec!["eu-west-1".to_string(), "us-east-1".to_string()]);
     }
 
     #[test]

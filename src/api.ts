@@ -7,6 +7,6 @@ export const api = {
   applyRegion: (regionCode: string) => invoke<AppliedState>("apply_region", { regionCode }),
   revert: () => invoke<AppliedState>("revert"),
   isElevated: () => invoke<boolean>("is_elevated"),
-  pingRegion: (endpoint: string) => invoke<number | null>("ping_region", { endpoint }),
+  pingRegion: (beacon: string) => invoke<number | null>("ping_region", { beacon }),
   openUrl: (url: string) => invoke<string>("open_url", { url }),
 };

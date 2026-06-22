@@ -84,6 +84,10 @@ pub async fn apply_region(region_code: String) -> Result<AppliedState, CmdError>
     let endpoint_ip = dns::resolve_a(&target.endpoint).await?;
     let dualstack_ip = dns::resolve_a(&target.dualstack).await?;
 
+    // `all` covers every region AWS publishes (sourced from ip-ranges.json), not
+    // just the docs-table subset. DBD probes gamelift-ping endpoints for regions
+    // (e.g. ap-east-1) outside that subset; if those aren't redirected they
+    // resolve to their real IP and leak matchmaking to that region.
     let mut entries = Vec::with_capacity(all.len() * 2);
     for r in &all {
         entries.push(Entry { ip: endpoint_ip, hostname: r.endpoint.clone() });
@@ -108,9 +112,9 @@ pub async fn revert() -> Result<AppliedState, CmdError> {
 }
 
 #[tauri::command]
-pub async fn ping_region(endpoint: String) -> Result<Option<u32>, CmdError> {
-    let ip = dns::resolve_a(&endpoint).await?;
-    Ok(ping::tcp_ping(IpAddr::V4(ip)).await)
+pub async fn ping_region(beacon: String) -> Result<Option<u32>, CmdError> {
+    let ip = dns::resolve_a(&beacon).await?;
+    Ok(ping::udp_ping(IpAddr::V4(ip)).await)
 }
 
 #[tauri::command]

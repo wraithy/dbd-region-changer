@@ -61,7 +61,7 @@ export default function App() {
     setPings(Object.fromEntries(rs.map(r => [r.region_code, "pinging" as PingState])));
     await Promise.all(rs.map(async (r) => {
       try {
-        const ms = await api.pingRegion(r.endpoint);
+        const ms = await api.pingRegion(r.dualstack);
         setPings(prev => ({ ...prev, [r.region_code]: ms === null ? "failed" : { ms } }));
       } catch {
         setPings(prev => ({ ...prev, [r.region_code]: "failed" }));
@@ -299,7 +299,7 @@ function SortHeader({
 function Ping({ state }: { state: PingState | undefined }) {
   if (!state || state === "idle") return <span className="font-mono text-muted-foreground">-</span>;
   if (state === "pinging") return <span className="font-mono text-muted-foreground">···</span>;
-  if (state === "failed") return <span className="font-mono text-xs text-amber-500">timeout</span>;
+  if (state === "failed") return <span className="font-mono text-xs text-amber-500">Timeout</span>;
   const ms = state.ms;
   const cls = ms < 80 ? "text-emerald-400" : ms < 180 ? "text-amber-400" : "text-red-500";
   return <span className={cn("font-mono text-sm", cls)}>{ms} <span className="text-[10px] opacity-60">ms</span></span>;

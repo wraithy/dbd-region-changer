@@ -1,12 +1,13 @@
-use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-const GAMELIFT_DOCS_URL: &str = "https://docs.aws.amazon.com/general/latest/gr/gamelift.html";
-const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
-const CACHE_TTL: Duration = Duration::from_secs(300);
+use crate::aws_ranges;
+use crate::dns;
+use crate::ping;
+
+const CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 
 struct Cache {
     regions: Vec<Region>,
@@ -36,10 +37,49 @@ impl Region {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegionError {
-    #[error("http error: {0}")]
-    Http(#[from] reqwest::Error),
-    #[error("aws docs page layout changed: {0}")]
-    ParseLayout(&'static str),
+    #[error("ranges: {0}")]
+    Ranges(#[from] aws_ranges::RangesError),
+}
+
+/// Human-readable name for an AWS region code. Codes we recognise get a
+/// continent-direction label plus the city in brackets where known; anything
+/// unrecognised falls back to the raw code so new AWS regions still show up.
+fn pretty_name_for(code: &str) -> String {
+    let known = match code {
+        "us-east-1" => "US East (N. Virginia)",
+        "us-east-2" => "US East (Ohio)",
+        "us-west-1" => "US West (N. California)",
+        "us-west-2" => "US West (Oregon)",
+        "ca-central-1" => "Canada (Central)",
+        "ca-west-1" => "Canada West (Calgary)",
+        "sa-east-1" => "South America (São Paulo)",
+        "eu-west-1" => "Europe (Ireland)",
+        "eu-west-2" => "Europe (London)",
+        "eu-west-3" => "Europe (Paris)",
+        "eu-central-1" => "Europe (Frankfurt)",
+        "eu-central-2" => "Europe (Zurich)",
+        "eu-north-1" => "Europe (Stockholm)",
+        "eu-south-1" => "Europe (Milan)",
+        "eu-south-2" => "Europe (Spain)",
+        "me-south-1" => "Middle East (Bahrain)",
+        "me-central-1" => "Middle East (UAE)",
+        "af-south-1" => "Africa (Cape Town)",
+        "ap-east-1" => "Asia Pacific (Hong Kong)",
+        "ap-south-1" => "Asia Pacific (Mumbai)",
+        "ap-south-2" => "Asia Pacific (Hyderabad)",
+        "ap-northeast-1" => "Asia Pacific (Tokyo)",
+        "ap-northeast-2" => "Asia Pacific (Seoul)",
+        "ap-northeast-3" => "Asia Pacific (Osaka)",
+        "ap-southeast-1" => "Asia Pacific (Singapore)",
+        "ap-southeast-2" => "Asia Pacific (Sydney)",
+        "ap-southeast-3" => "Asia Pacific (Jakarta)",
+        "ap-southeast-4" => "Asia Pacific (Melbourne)",
+        "ap-southeast-5" => "Asia Pacific (Malaysia)",
+        "ap-southeast-7" => "Asia Pacific (Thailand)",
+        "il-central-1" => "Israel (Tel Aviv)",
+        _ => return code.to_string(),
+    };
+    known.to_string()
 }
 
 pub async fn fetch_regions() -> Result<Vec<Region>, RegionError> {
@@ -50,37 +90,33 @@ pub async fn fetch_regions() -> Result<Vec<Region>, RegionError> {
         }
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-        .timeout(FETCH_TIMEOUT)
-        .build()?;
-    let html = client.get(GAMELIFT_DOCS_URL).send().await?.error_for_status()?.text().await?;
-    let regions = parse_regions(&html)?;
+    let prefixes = aws_ranges::fetch_prefixes().await?;
+    let candidates: Vec<Region> = aws_ranges::all_region_codes(&prefixes)
+        .into_iter()
+        .map(|code| Region::from_code(pretty_name_for(&code), code))
+        .collect();
+
+    // ip-ranges.json lists every AWS region, but DBD only matchmakes through
+    // regions with a reachable GameLift ping beacon. Keep a region only if its
+    // beacon actually answers a UDP ping (some regions resolve but never respond,
+    // e.g. restricted opt-in regions) so the list matches what we can measure.
+    // Probe concurrently to keep first-load latency down.
+    let mut set = tokio::task::JoinSet::new();
+    for r in candidates {
+        set.spawn(async move {
+            let ip = dns::resolve_a(&r.dualstack).await.ok()?;
+            ping::udp_ping(std::net::IpAddr::V4(ip)).await.map(|_| r)
+        });
+    }
+    let mut regions: Vec<Region> = Vec::new();
+    while let Some(res) = set.join_next().await {
+        if let Ok(Some(r)) = res {
+            regions.push(r);
+        }
+    }
+    regions.sort_by(|a, b| a.region_code.cmp(&b.region_code));
+
     *guard = Some(Cache { regions: regions.clone(), fetched_at: Instant::now() });
-    Ok(regions)
-}
-
-pub fn parse_regions(html: &str) -> Result<Vec<Region>, RegionError> {
-    let doc = Html::parse_document(html);
-    let table_sel = Selector::parse("div.table-contents").unwrap();
-    let row_sel = Selector::parse("tr").unwrap();
-    let cell_sel = Selector::parse("td").unwrap();
-
-    let table = doc.select(&table_sel).next().ok_or(RegionError::ParseLayout("no div.table-contents"))?;
-
-    let mut regions = Vec::new();
-    for row in table.select(&row_sel) {
-        let cells: Vec<_> = row.select(&cell_sel).collect();
-        if cells.len() < 2 { continue; }
-        let pretty = cells[0].text().collect::<String>().trim().to_string();
-        let code = cells[1].text().collect::<String>().trim().to_string();
-        if pretty.is_empty() || code.is_empty() { continue; }
-        regions.push(Region::from_code(pretty, code));
-    }
-
-    if regions.is_empty() {
-        return Err(RegionError::ParseLayout("no rows extracted from table"));
-    }
     Ok(regions)
 }
 
@@ -96,35 +132,29 @@ mod tests {
     }
 
     #[test]
-    fn parse_regions_handles_minimal_table() {
-        let html = r#"
-            <html><body>
-            <div class="table-contents">
-              <table>
-                <tr><th>Region Name</th><th>Region</th></tr>
-                <tr><td>US East (N. Virginia)</td><td>us-east-1</td></tr>
-                <tr><td>EU (Ireland)</td><td>eu-west-1</td></tr>
-              </table>
-            </div>
-            </body></html>
-        "#;
-        let regions = parse_regions(html).unwrap();
-        assert_eq!(regions.len(), 2);
-        assert_eq!(regions[0].region_code, "us-east-1");
-        assert_eq!(regions[1].region_code, "eu-west-1");
+    fn pretty_name_known_code_has_city() {
+        assert_eq!(pretty_name_for("ap-east-1"), "Asia Pacific (Hong Kong)");
+        assert_eq!(pretty_name_for("eu-west-1"), "Europe (Ireland)");
     }
 
     #[test]
-    fn parse_regions_errors_when_table_missing() {
-        let html = "<html><body><p>nothing here</p></body></html>";
-        assert!(parse_regions(html).is_err());
+    fn pretty_name_unknown_code_falls_back_to_raw() {
+        assert_eq!(pretty_name_for("xx-nowhere-9"), "xx-nowhere-9");
     }
 
     #[tokio::test]
     #[ignore]
-    async fn fetch_regions_live_returns_at_least_ten() {
+    async fn fetch_regions_live_filters_to_gamelift_regions() {
         let regions = fetch_regions().await.expect("live fetch should succeed");
+        // Live GameLift regions number ~23, well under the ~40 AWS regions.
         assert!(regions.len() >= 10, "got {} regions", regions.len());
+        assert!(regions.len() < 35, "expected dead regions filtered out, got {}", regions.len());
+        // Real fleets are kept...
         assert!(regions.iter().any(|r| r.region_code == "us-east-1"));
+        assert!(regions.iter().any(|r| r.region_code == "ap-east-1"));
+        // ...regions with no fleet, or whose beacon never answers, are dropped.
+        assert!(!regions.iter().any(|r| r.region_code == "eusc-de-east-1"));
+        assert!(!regions.iter().any(|r| r.region_code == "us-gov-west-1"));
+        assert!(!regions.iter().any(|r| r.region_code == "me-south-1"));
     }
 }
